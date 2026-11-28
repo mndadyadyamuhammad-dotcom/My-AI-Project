@@ -12,6 +12,7 @@
     "dev:api": "node --watch server/index.js",
     "build": "vite build",
     "start": "node server/index.js",
+    "test": "node scripts/smoke.mjs",
     "check": "node --check server/index.js && vite build"
   },
   "dependencies": {
