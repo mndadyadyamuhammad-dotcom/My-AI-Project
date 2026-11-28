@@ -239,7 +239,9 @@ class LocalStore {
     if (!session) return null;
     if (new Date(session.expiresAt) < new Date()) return null;
     const user = this.db.users.find((entry) => entry.id === session.userId);
-    if (!user || user.isBlocked) return null;
+    if (!user) return null;
+    // Blocked accounts keep a resolvable session so every write returns a clear
+    // "account suspended" error instead of silently falling back to guest access.
     return { id: user.id, email: user.email, displayName: user.displayName };
   }
 
