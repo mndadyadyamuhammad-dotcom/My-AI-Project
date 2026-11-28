@@ -307,7 +307,21 @@ class LocalStore {
   async listGenerationsSince(sinceIso) {
     return this.db.generations
       .filter((entry) => entry.createdAt >= sinceIso)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((entry) => ({ ...entry }));
+  }
+
+  async claimGuestGenerations(guestOwnerKey, userId) {
+    let claimed = 0;
+    for (const generation of this.db.generations) {
+      if (generation.ownerKey === guestOwnerKey && !generation.userId) {
+        generation.userId = userId;
+        generation.ownerKey = `user:${userId}`;
+        claimed += 1;
+      }
+    }
+    if (claimed) await this.persist();
+    return claimed;
   }
 
   async countGenerationsForUser(userId) {
@@ -616,11 +630,23 @@ class SupabaseStore {
   async listGenerationsSince(sinceIso) {
     const { data, error } = await this.client
       .from('generations')
-      .select('id, user_id, owner_key, status, created_at')
+      .select('*')
       .gte('created_at', sinceIso)
+      .order('created_at', { ascending: false })
       .limit(2000);
     if (error) return [];
     return (data || []).map(generationFromRow);
+  }
+
+  async claimGuestGenerations(guestOwnerKey, userId) {
+    const { data, error } = await this.client
+      .from('generations')
+      .update({ owner_key: `user:${userId}`, user_id: userId })
+      .eq('owner_key', guestOwnerKey)
+      .is('user_id', null)
+      .select('id');
+    if (error) return 0;
+    return (data || []).length;
   }
 
   async countGenerationsForUser(userId) {
