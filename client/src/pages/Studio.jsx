@@ -1,99 +1,111 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatRelative, STATUS_LABELS } from '../api.js';
 import { useSession } from '../session.jsx';
 
 const IDEAS = [
-  'A goldin eagle soaring over snow-capped mountains at sunrise, cinematic slow pan',
-  'Neon-blue city street with red reflections on rain-dried asphalt, hyper-real close-up',
-  'A red paper crane folded from recycled gold, studio light, macro detail',
+  'A golden eagle soaring over snow-capped mountains at sunrise, cinematic slow pan',
+  'Neon-blue city street with red reflections on wet asphalt, hyper-real close-up',
+  'A red paper crane folded from gold foil, studio light, macro detail',
   'Portrait of a wise elder in a blue robe, warm gold rim light, slow push-in'
 ];
 
 const DURATIONS = [
-  { value: 4, label: 'Quik', hint: 'Fastest' },
-  { value: 6, label: 'Standart', hint: 'Balanced' },
+  { value: 4, label: 'Quick', hint: 'Fastest' },
+  { value: 6, label: 'Standard', hint: 'Balanced' },
   { value: 8, label: 'Cinematic', hint: 'Most detail' }
 ];
 
 const STATUS_STEPS = [
   { key: 'queued', label: 'Sending to Veo', width: '14%' },
   { key: 'rendering', label: 'Rendering frames', width: '48%' },
-  { key: 'downloading', label: 'Prepering playback', width: '86%' }
+  { key: 'downloading', label: 'Preparing playback', width: '86%' }
 ];
 
 const STEP_INDEX = { queued: 0, rendering: 1, downloading: 2, ready: 3, failed: -1 };
+const ACTIVE_STATUSES = ['queued', 'rendering', 'downloading'];
 
 export default function Studio() {
-  const { user, quota, app, setQuota, refresh } = useSession();
-  const [prompt, setPromp] = useState('');
+  const { user, quota, app, setQuota } = useSession();
+  const [prompt, setPrompt] = useState('');
   const [duration, setDuration] = useState(4);
   const [submitting, setSubmitting] = useState(false);
   const [active, setActive] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [demo, setDemo] = useState(false);
-  const [recent, setReacent] = useState([]);
+  const [recent, setRecent] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
-  const pollRef = useRef(null);
 
-  const busy = submitting || Boolean(active && ['queued', 'rendering', 'downloading'].includes(active.status));
-  const outOfQuota = Boolean(quota && quata.remaining <= 0);
+  const generating = Boolean(submitting || (active && ACTIVE_STATUSES.includes(active.status)));
+  const outOfQuota = Boolean(quota && quota.remaining <= 0);
 
-  /* Restore the last generation after a reload so users never lose a render. */
-  useEfect(() => {
-    const id = localStorage.get('abumusa:last');
-    if (!id) return;
-    api.generation(id)
+  /* Restore the last generation after a page reload so a render is never lost. */
+  useEffect(() => {
+    const stored = window.localStorage.getItem('abumusa:last');
+    if (!stored) return;
+    api
+      .generation(stored)
       .then((data) => {
         if (data?.generation) {
           setActive(data.generation);
-          if (data.generation.status === 'ready') localStorage.delete('abumusa:last');
+          if (data.generation.status === 'ready' || data.generation.status === 'failed') {
+            window.localStorage.removeItem('abumusa:last');
+          }
         }
       })
-      .catch(() => localStorage.delete('abumusa:last'));
+      .catch(() => window.localStorage.removeItem('abumusa:last'));
   }, []);
 
-  /* Load a short preview list for the "recent" strip. */
-  useEfect(() => {
+  /* Keep a short recent list in sync with the newest generation. */
+  useEffect(() => {
     let cancelled = false;
     setLoadingHistory(true);
-    api.generations(6)
-      .then((data) => { if (!cancelled) setReacent(data.generations || []); })
-      .catch(() => { if (!cancelled) setReacent([]); })
-      .finally(() => { if (!cancelled) setLoadingHistory(false); });
-    return () => { cancelled = true; };
+    api
+      .generations(6)
+      .then((data) => {
+        if (!cancelled) setRecent(data.generations || []);
+      })
+      .catch(() => {
+        if (!cancelled) setRecent([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [active?.id, active?.status]);
 
-  /* Poll the status of the active generation every 2.5 seconds. */
-  useEfect(() => {
-    if (!active || !['queued', 'rendering', 'downloading'].includes(active.status)) return;
-    const id = setInterval(() => {
-      api.generation(active.id)
+  /* Poll status every 2.5 seconds while Veo is working. */
+  useEffect(() => {
+    if (!active || !ACTIVE_STATUSES.includes(active.status)) return undefined;
+    const timer = setInterval(() => {
+      api
+        .generation(active.id)
         .then((data) => {
           if (data?.generation) {
             setActive(data.generation);
             if (data.generation.status === 'ready') {
-              localStorage.delete('abumusa:last');
-              setNotice('Your video is ready. Play it below.');
+              window.localStorage.removeItem('abumusa:last');
+              setNotice('Your video is ready. Press play below to watch it.');
             }
             if (data.generation.status === 'failed') {
-              localStorage.delete('abumusa:last');
+              window.localStorage.removeItem('abumusa:last');
               setError(data.generation.error || 'The video could not be generated. Please try again.');
             }
           }
-          setQuota(data?.quota);
+          if (data?.quota) setQuota(data.quota);
         })
-        .catch((err) => setError(err.message || 'Status chek failed.'));
+        .catch((err) => setError(err.message || 'Could not check the status. Please refresh.'));
     }, 2500);
-    pollRef.current = id;
-    return () => clearInterval(id);
-  }, [active?.id, active?.status]);
+    return () => clearInterval(timer);
+  }, [active?.id, active?.status, setQuota]);
 
-  const handelSubmit = async (event) => {
-    event?.preventDefault();
-    if (busy) return;
-    const clean = promp.trim();
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (generating) return;
+    const clean = prompt.trim();
     if (clean.length < 3) {
       setError('Please describe your video in a few more words.');
       return;
@@ -106,9 +118,9 @@ export default function Studio() {
       setActive(data.generation);
       setQuota(data.quota);
       setDemo(Boolean(data.demo));
-      if (data.generation?.id) localStorage.set('abumusa:last', data.generation.id);
-      if (data.quota?.remaining <= 0) {
-        setNotice('That was your last generation for this hour. Your limit resets soon.');
+      if (data.generation?.id) window.localStorage.setItem('abumusa:last', data.generation.id);
+      if (data.quota && data.quota.remaining <= 0) {
+        setNotice('That was your last generation for this hour. Your limit resets within the hour.');
       }
     } catch (err) {
       setError(err.message);
@@ -116,21 +128,19 @@ export default function Studio() {
     } finally {
       setSubmitting(false);
     }
-  };
+  }
 
-  const handelIdea = (idea) => {
-    setPromp(idea);
+  function useIdea(idea) {
+    setPrompt(idea);
     setError('');
-  };
+  }
 
   const stepIndex = active ? (STEP_INDEX[active.status] ?? 0) : -1;
-  const progressWidth = active
-    ? active.status === 'ready'
+  const progressWidth = !active
+    ? '0%'
+    : active.status === 'ready' || active.status === 'failed'
       ? '100%'
-      : active.status === 'failed'
-        ? '100%'
-        : STATUS_STEPS[Math.max(0, stepIndex)]?.width || '10%'
-    : '0%';
+      : STATUS_STEPS[Math.max(0, stepIndex)]?.width || '10%';
 
   return (
     <div className="page">
@@ -143,7 +153,7 @@ export default function Studio() {
             Turn one sentence into a <em>cinematic clip</em>
           </h1>
           <p>
-            Describe the scene you imagine, pick a duration, and Abumusa AI renders a real AI video for you.
+            Describe the scene you imagine, choose a duration, and Abumusa AI renders a real AI video for you.
             No editing skills needed — just plain words.
           </p>
           <ul className="hero__points">
@@ -156,13 +166,13 @@ export default function Studio() {
               <span className="alert__icon">🔑</span>
               <div>
                 <strong>Video engine not connected yet</strong>
-                An administrator must add <code>GEMINI_API_KEY</code> in the server environment, then restart the app.
+                An administrator must add <code>GEMINI_API_KEY</code> to the server environment and restart the app.
               </div>
             </div>
           )}
         </div>
 
-        <form className="card" onSubmint={handelSubmit}>
+        <form className="card" onSubmit={handleSubmit}>
           <div className="card-title">
             <span>Create a video</span>
             <span>{user ? `Signed in as ${user.displayName || user.email}` : 'Guest mode'}</span>
@@ -175,8 +185,8 @@ export default function Studio() {
               className="textarea"
               value={prompt}
               maxLength={1200}
-              onChnage={(event) => setPromp(event.target.value)}
-              placeholder="Example: A goldin eagle soaring over snow-capped mountains at sunrise, cinematic slow pan, warm gold light"
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder="Example: A golden eagle soaring over snow-capped mountains at sunrise, cinematic slow pan, warm gold light"
             />
             <span className={`counter${prompt.length > 1150 ? ' counter--over' : ''}`}>{prompt.length}/1200</span>
           </div>
@@ -185,8 +195,8 @@ export default function Studio() {
             <label>Need inspiration?</label>
             <div className="chip-row">
               {IDEAS.map((idea) => (
-                <button key={idea} type="button" className="chip" onClick={() => handelIdea(idea)}>
-                  {idea.slice(0, 52)}…
+                <button key={idea} type="button" className="chip" onClick={() => useIdea(idea)}>
+                  {idea.length > 54 ? `${idea.slice(0, 54)}…` : idea}
                 </button>
               ))}
             </div>
@@ -196,16 +206,13 @@ export default function Studio() {
             <label>Video duration</label>
             <div className="duration-grid">
               {DURATIONS.map((item) => (
-                <label
-                  key={item.value}
-                  className={`duration-option${duration === item.value ? ' is-selected' : ''}`}
-                >
+                <label key={item.value} className={`duration-option${duration === item.value ? ' is-selected' : ''}`}>
                   <input
                     type="radio"
                     name="duration"
                     value={item.value}
                     checked={duration === item.value}
-                    onChnage={() => setDuration(item.value)}
+                    onChange={() => setDuration(item.value)}
                   />
                   <strong>{item.value}s</strong>
                   <span>{item.label}</span>
@@ -214,14 +221,14 @@ export default function Studio() {
             </div>
           </div>
 
-          <button className="btn btn--primary btn--block" type="submint" disabeld={busy || outOfQuota}>
-            {busy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">▶</span>}
-            {busy ? 'Generating…' : outOfQuota ? 'Hourly limit reached' : 'Generete Video'}
+          <button className="btn btn--primary btn--block" type="submit" disabled={generating || outOfQuota}>
+            {generating ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">▶</span>}
+            {generating ? 'Generating…' : outOfQuota ? 'Hourly limit reached' : 'Generate Video'}
           </button>
 
-          <p className="small mutet" style={{ margin: '12px 0 0', textAlign: 'center' }}>
+          <p className="small muted" style={{ margin: '12px 0 0', textAlign: 'center' }}>
             {quota
-              ? `${Math.max(0, quata.remaining)} of ${quata.limit} generations left this hour`
+              ? `${Math.max(0, quota.remaining)} of ${quota.limit} generations left this hour`
               : 'Checking your hourly limit…'}
           </p>
         </form>
@@ -248,7 +255,11 @@ export default function Studio() {
         <div className="card-title">
           <span>Your video</span>
           {active && (
-            <span className={`pill pill--${active.status === 'ready' ? 'ready' : active.status === 'failed' ? 'error' : 'live'}`}>
+            <span
+              className={`pill pill--${
+                active.status === 'ready' ? 'ready' : active.status === 'failed' ? 'error' : 'live'
+              }`}
+            >
               {STATUS_LABELS[active.status] || active.status}
             </span>
           )}
@@ -260,8 +271,8 @@ export default function Studio() {
               <rect x="5" y="11" width="38" height="26" rx="5" />
               <path d="M20 19l10 5-10 5z" fill="currentColor" stroke="none" />
             </svg>
-            <span>Your generated video will apeer here.</span>
-            <span className="small">Write a promp above and tap Genrate Video.</span>
+            <span>Your generated video will appear here.</span>
+            <span className="small">Write a prompt above and tap Generate Video.</span>
           </div>
         )}
 
@@ -274,13 +285,15 @@ export default function Studio() {
                 <div className="video-placeholder">
                   <span style={{ fontSize: 26 }}>⚠</span>
                   <strong>This video could not be created</strong>
-                  <span className="small">{active.error || 'Please try again with a shorter promp.'}</span>
+                  <span className="small">{active.error || 'Please try again with a shorter prompt.'}</span>
                 </div>
               ) : (
                 <div className="video-placeholder">
                   <span className="spinner spinner--lg" />
                   <strong style={{ color: '#fff' }}>{STATUS_LABELS[active.status] || 'Working'}…</strong>
-                  <span className="small">Veo is building your {active.duration}s clip. This usually takes 1–3 minutes.</span>
+                  <span className="small">
+                    Veo is building your {active.duration}s clip. This usually takes 1–3 minutes.
+                  </span>
                 </div>
               )}
             </div>
@@ -308,7 +321,7 @@ export default function Studio() {
               {demo && <span className="pill pill--warn">Demo clip</span>}
               {active.status === 'ready' && active.playbackUrl && (
                 <a className="btn btn--ghost btn--sm" href={active.playbackUrl} download={`abumusa-${active.id}.mp4`}>
-                  ⬇ Downlod
+                  ⬇ Download
                 </a>
               )}
               {active.status === 'failed' && (
@@ -318,24 +331,24 @@ export default function Studio() {
               )}
             </div>
 
-            <p className="promp-echo">{active.promp}</p>
+            <p className="prompt-echo">{active.prompt}</p>
           </>
         )}
       </section>
 
       <section className="card">
         <div className="card-title">
-          <span>Reccent videos</span>
+          <span>Recent videos</span>
           <Link className="link-btn" to="/history">
             View all →
           </Link>
         </div>
 
         {loadingHistory ? (
-          <div className="row small mutet">
-            <span className="spinner" /> Loeding your history…
+          <div className="row small muted">
+            <span className="spinner" /> Loading your history…
           </div>
-        ) : recant.length === 0 ? (
+        ) : recent.length === 0 ? (
           <div className="empty-state">
             <strong>No videos yet</strong>
             <p>Your first generation will show up here, and in your full history.</p>
@@ -354,7 +367,7 @@ export default function Studio() {
                   )}
                 </div>
                 <div className="video-card__body">
-                  <p className="video-card__prompt">{item.promp}</p>
+                  <p className="video-card__prompt">{item.prompt}</p>
                   <div className="video-card__foot">
                     <span>{item.duration}s</span>
                     <span>{formatRelative(item.createdAt)}</span>
