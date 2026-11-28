@@ -173,7 +173,7 @@ try {
   assert.equal(ready.status, 'ready', `expected ready, saw ${ready.status} ${ready.error || ''}`);
   assert.ok(ready.playbackUrl, 'ready generation exposes a playback URL');
 
-  const media = await user.call(ready.playbackUrl.replace('/api', ''));
+  const media = await user.call(ready.playbackUrl);
   assert.equal(media.status, 200, 'media endpoint streams the video');
   assert.match(media.headers.get('content-type') || '', /video\/mp4/);
   ok('generation status tracking reaches ready and the video streams');
