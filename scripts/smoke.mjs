@@ -218,16 +218,39 @@ try {
   assert.equal(raised.data.quota.used, 3);
   ok('administrator can change a user hourly limit');
 
-  const block = await user.call(`/api/admin/users/${overview.data.users[0].id}`, {
+  const selfBlock = await user.call(`/api/admin/users/${overview.data.users[0].id}`, {
     method: 'PATCH',
     body: { isBlocked: true }
   });
-  assert.equal(block.status, 200);
-  const blocked = await user.call('/api/generate', { method: 'POST', body: { prompt: 'Blocked account attempt', duration: 4 } });
+  assert.equal(selfBlock.status, 400, 'administrators cannot suspend themselves');
+  assert.equal(selfBlock.data.error.code, 'cannot_block_self');
+
+  const member = makeClient();
+  const memberSignup = await member.call('/api/auth/signup', {
+    method: 'POST',
+    body: { email: 'musa@example.com', password: 'Abumusa!2026', displayName: 'Musa' }
+  });
+  assert.equal(memberSignup.status, 201);
+  assert.equal(memberSignup.data.user.role, 'user', 'later accounts are regular users');
+
+  const withMember = await user.call('/api/admin/overview');
+  const memberRow = withMember.data.users.find((item) => item.email === 'musa@example.com');
+  assert.ok(memberRow, 'new account appears in the admin dashboard');
+  assert.equal(withMember.data.stats.users, 2);
+
+  const block = await user.call(`/api/admin/users/${memberRow.id}`, {
+    method: 'PATCH',
+    body: { isBlocked: true }
+  });
+  assert.equal(block.status, 200, `block failed: ${JSON.stringify(block.data)}`);
+  const blocked = await member.call('/api/generate', { method: 'POST', body: { prompt: 'Blocked account attempt', duration: 4 } });
   assert.equal(blocked.status, 403, 'blocked accounts cannot generate');
   assert.equal(blocked.data.error.code, 'account_blocked');
-  await user.call(`/api/admin/users/${overview.data.users[0].id}`, { method: 'PATCH', body: { isBlocked: false } });
-  ok('blocking an account stops generation');
+  const unblock = await user.call(`/api/admin/users/${memberRow.id}`, { method: 'PATCH', body: { isBlocked: false } });
+  assert.equal(unblock.status, 200);
+  const unblocked = await member.call('/api/generate', { method: 'POST', body: { prompt: 'Unblocked account attempt', duration: 4 } });
+  assert.equal(unblocked.status, 201, 'unblocked account can generate again');
+  ok('administrator can block and unblock accounts, and cannot block themselves');
 
   // 9. Delete
   const removed = await user.call(`/api/generations/${created[2].id}`, { method: 'DELETE' });
